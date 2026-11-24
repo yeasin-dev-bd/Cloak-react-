@@ -1,0 +1,41 @@
+name: Unzip project
+
+on:
+  push:
+    paths:
+      - 'cloak-react.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Unzip into repo root
+        run: |
+          if [ ! -f cloak-react.zip ]; then
+            echo "cloak-react.zip not found, nothing to do."
+            exit 0
+          fi
+          rm -rf /tmp/unz
+          # .env is skipped on purpose so secrets never land in the repo
+          unzip -q -o cloak-react.zip -x "cloak/.env" -d /tmp/unz
+          cp -a /tmp/unz/cloak/. .
+          rm -f cloak-react.zip
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Unzip cloak-react.zip"
+            git push
+          fi
