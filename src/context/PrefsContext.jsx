@@ -26,7 +26,7 @@ export function PrefsProvider({ children }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', effectiveTheme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', effectiveTheme === 'light' ? '#eaf0ff' : '#050b18');
+    if (meta) meta.setAttribute('content', effectiveTheme === 'light' ? '#efedff' : '#07080b');
   }, [effectiveTheme]);
 
   const setTheme = useCallback((t) => {

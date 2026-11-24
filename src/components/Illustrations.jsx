@@ -9,30 +9,30 @@ export function HoodFigure({ size = 200 }) {
           <stop offset="1" stopColor="var(--primary)" stopOpacity="0" />
         </radialGradient>
         <linearGradient id="hood-cloth" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#223458" />
-          <stop offset="1" stopColor="#060a14" />
+          <stop offset="0" stopColor="#262b3d" />
+          <stop offset="1" stopColor="#07080b" />
         </linearGradient>
         <radialGradient id="hood-eye" cx="50%" cy="50%" r="50%">
-          <stop offset="0" stopColor="#bfe4ff" />
-          <stop offset=".45" stopColor="#4fb0ff" />
-          <stop offset="1" stopColor="#2b7bff" stopOpacity="0" />
+          <stop offset="0" stopColor="#e4dfff" />
+          <stop offset=".45" stopColor="#9b8fff" />
+          <stop offset="1" stopColor="#6a5bf7" stopOpacity="0" />
         </radialGradient>
       </defs>
       <ellipse cx="110" cy="102" rx="104" ry="92" fill="url(#hood-glow)" />
       {/* shoulders */}
       <path d="M18 200c4-40 36-62 92-62s88 22 92 62z" fill="url(#hood-cloth)" />
-      <path d="M62 150c14 8 30 12 48 12s34-4 48-12" fill="none" stroke="#35508a" strokeWidth="1.4" opacity=".6" strokeLinecap="round" />
+      <path d="M62 150c14 8 30 12 48 12s34-4 48-12" fill="none" stroke="#4a4f7a" strokeWidth="1.4" opacity=".6" strokeLinecap="round" />
       {/* hood */}
       <path d="M110 10C62 10 36 50 36 94c0 24 9 40 20 52 14-12 34-19 54-19s40 7 54 19c11-12 20-28 20-52 0-44-26-84-74-84z" fill="url(#hood-cloth)" />
-      <path d="M110 10C62 10 36 50 36 94" fill="none" stroke="#3b5aa0" strokeWidth="1.6" opacity=".55" strokeLinecap="round" />
+      <path d="M110 10C62 10 36 50 36 94" fill="none" stroke="#5a5f9a" strokeWidth="1.6" opacity=".55" strokeLinecap="round" />
       {/* face opening */}
-      <path d="M110 38c-27 0-46 23-46 53 0 26 15 44 46 44s46-18 46-44c0-30-19-53-46-53z" fill="#02050b" />
-      <path d="M110 38c-27 0-46 23-46 53 0 26 15 44 46 44s46-18 46-44c0-30-19-53-46-53z" fill="none" stroke="#2c4a88" strokeWidth="1.4" opacity=".7" />
+      <path d="M110 38c-27 0-46 23-46 53 0 26 15 44 46 44s46-18 46-44c0-30-19-53-46-53z" fill="#030409" />
+      <path d="M110 38c-27 0-46 23-46 53 0 26 15 44 46 44s46-18 46-44c0-30-19-53-46-53z" fill="none" stroke="#4a45a8" strokeWidth="1.4" opacity=".7" />
       {/* eyes */}
       <ellipse cx="90" cy="88" rx="15" ry="9" fill="url(#hood-eye)" />
       <ellipse cx="130" cy="88" rx="15" ry="9" fill="url(#hood-eye)" />
-      <path d="M81 88c3-4 12-4 18 0-6 3-15 3-18 0z" fill="#d6efff" />
-      <path d="M121 88c3-4 12-4 18 0-6 3-15 3-18 0z" fill="#d6efff" />
+      <path d="M81 88c3-4 12-4 18 0-6 3-15 3-18 0z" fill="#f1eeff" />
+      <path d="M121 88c3-4 12-4 18 0-6 3-15 3-18 0z" fill="#f1eeff" />
     </svg>
   );
 }
