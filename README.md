@@ -8,7 +8,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # production build -> dist/
 ```
-`.env` already holds your Supabase URL/anon key (copied from the HTML file). Put `manifest.json`, `icon-192.png`, `icon-512.png` in `public/`.
+Copy `.env.example` to `.env` and fill in `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (publishable/legacy anon key only; never use a service-role or secret key in the browser), and `VITE_SUPPORT_EMAIL`. The `.env` file is ignored by Git and is not included in the source archive. Put `manifest.json`, `icon-192.png`, `icon-512.png` in `public/` if you use the PWA assets.
 Deploying on Vercel: `vercel.json` already rewrites all routes to `index.html`.
 
 ## Screens → routes

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase as sb } from '../lib/supabase';
-import { clearRoomKey, decryptText, deriveRoomKey, encryptText, loadRoomKey, saveRoomKey } from '../lib/crypto';
+import { clearRoomKey, cryptoSupported, decryptText, deriveRoomKey, encryptText, loadRoomKey, saveRoomKey } from '../lib/crypto';
 import { clearActiveRoom, getActiveRoom, getSessionId, getStoredName, saveActiveRoom, setStoredName } from '../lib/session';
 import { notifyHidden, playPop, vibrate } from '../lib/notify';
 import { EXPIRY_WARNING_MS } from '../config';
@@ -37,6 +37,8 @@ export function RoomProvider({ children }) {
   const roomRef = useRef(null);
   const keyRef = useRef(null);
   const seenRef = useRef(new Set());
+  const lastMessageAtRef = useRef(null);
+  const syncInFlightRef = useRef(false);
   const localCounter = useRef(0);
 
   const [messages, setMessages] = useState([]);
@@ -77,6 +79,9 @@ export function RoomProvider({ children }) {
       if (seenRef.current.has(msg.id)) return false;
       seenRef.current.add(msg.id);
     }
+    if (msg.createdAt && (!lastMessageAtRef.current || msg.createdAt > lastMessageAtRef.current)) {
+      lastMessageAtRef.current = msg.createdAt;
+    }
     setMessages((prev) => [...prev, msg]);
     return true;
   }, []);
@@ -94,7 +99,7 @@ export function RoomProvider({ children }) {
       id: m.id,
       sender: m.sender_name,
       content,
-      mine: m.session_id === sessionId,
+      mine: typeof m.mine === 'boolean' ? m.mine : m.session_id === sessionId,
       createdAt: m.created_at,
       replyToSender: m.reply_to_sender,
       replyToContent: replyContent
@@ -103,23 +108,39 @@ export function RoomProvider({ children }) {
 
   const syncMessages = useCallback(async () => {
     const r = roomRef.current;
-    if (!r) return;
-    const { data, error } = await sb.from('messages').select('*').eq('room_id', r.id).order('created_at', { ascending: true });
-    if (error || !data || roomRef.current?.id !== r.id) return;
-    for (const m of data) {
-      if (seenRef.current.has(m.id)) continue;
-      const msg = await hydrate(m);
-      if (roomRef.current?.id !== r.id) return;
-      pushMessage(msg);
+    if (!r || syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    try {
+      const { data, error } = await rpc('get_room_messages', {
+        p_room_id: r.id,
+        p_session_id: sessionId,
+        p_since: lastMessageAtRef.current,
+        p_limit: 500
+      });
+      if (error || !data || roomRef.current?.id !== r.id) return;
+      for (const m of data) {
+        if (m.created_at && (!lastMessageAtRef.current || m.created_at > lastMessageAtRef.current)) {
+          lastMessageAtRef.current = m.created_at;
+        }
+        if (seenRef.current.has(m.id)) continue;
+        const msg = await hydrate(m);
+        if (roomRef.current?.id !== r.id) return;
+        pushMessage(msg);
+      }
+    } finally {
+      syncInFlightRef.current = false;
     }
-  }, [hydrate, pushMessage]);
+  }, [sessionId, hydrate, pushMessage]);
 
   const refreshParticipants = useCallback(async () => {
     const r = roomRef.current;
     if (!r) return;
-    const { data } = await sb.from('room_members').select('*').eq('room_id', r.id).order('joined_at', { ascending: true });
-    if (data && roomRef.current?.id === r.id) setParticipants(data);
-  }, []);
+    const { data, error } = await rpc('get_room_members', {
+      p_room_id: r.id,
+      p_session_id: sessionId
+    });
+    if (!error && data && roomRef.current?.id === r.id) setParticipants(data);
+  }, [sessionId]);
 
   /* ---------- lifecycle ---------- */
 
@@ -130,6 +151,8 @@ export function RoomProvider({ children }) {
     pollRef.current = null;
     clearTimeout(typingTimer.current);
   }, []);
+
+  useEffect(() => () => stopLive(), [stopLive]);
 
   const releaseRoom = useCallback(() => {
     stopLive();
@@ -236,16 +259,9 @@ export function RoomProvider({ children }) {
             keyRef.current = await deriveRoomKey(cur.code, '');
             await saveRoomKey(cur.id, keyRef.current);
           }
-          // If a password was set/changed, the 'password_sync' broadcast below carries it to everyone online.
+          // Password rotation is restricted server-side to rooms with only the creator present.
         }
         patchRoom(patch);
-      })
-      .on('broadcast', { event: 'password_sync' }, async (payload) => {
-        const pw = payload.payload && payload.payload.password;
-        const cur = roomRef.current;
-        if (!pw || !cur) return;
-        keyRef.current = await deriveRoomKey(cur.code, pw);
-        await saveRoomKey(cur.id, keyRef.current);
       })
       .subscribe(onStatus);
 
@@ -261,17 +277,25 @@ export function RoomProvider({ children }) {
       if (!cur || closedHandled.current) return;
       await syncMessages();
       refreshParticipants();
-      const { data, error } = await sb.rpc('resume_room', { p_room_id: cur.id, p_session_id: sessionId });
-      if (error) return; // a network blip is not a closed room
-      if (!data || data.length === 0) {
+      const { data, error } = await rpc('poll_room', { p_room_id: cur.id, p_session_id: sessionId });
+      if (error) { setConnection('lost'); return; } // a network blip is not a closed room
+      setConnection('ok');
+      const row = data && data[0];
+      if (!row || row.status === 'closed') {
         handleRoomClosed(false);
         return;
       }
-      const row = data[0];
-      const patch = {};
-      if (row.member_count != null) patch.member_count = row.member_count;
-      if (row.max_members != null) patch.max_members = row.max_members;
-      if (Object.keys(patch).length) patchRoom(patch);
+      if (row.status === 'banned') {
+        handleBanned();
+        return;
+      }
+      if (row.admin_closing) closedByAdmin.current = true;
+      patchRoom({
+        member_count: row.member_count,
+        max_members: row.max_members,
+        has_password: row.has_password,
+        expires_at: row.expires_at
+      });
     }, 3000);
   }, [sessionId, hydrate, pushMessage, pushSystem, handleRoomClosed, handleBanned, patchRoom, refreshParticipants, syncMessages]);
 
@@ -283,6 +307,8 @@ export function RoomProvider({ children }) {
     setRoom(r);
     saveActiveRoom(r);
     seenRef.current.clear();
+    lastMessageAtRef.current = null;
+    syncInFlightRef.current = false;
     setParticipants([]);
     setTypingName('');
     setConnection('ok');
@@ -303,15 +329,21 @@ export function RoomProvider({ children }) {
     if (!saved) { setBooting(false); return; }
     (async () => {
       try {
-        const { data, error } = await sb.rpc('resume_room', { p_room_id: saved.id, p_session_id: sessionId });
+        const { data, error } = await rpc('resume_room', { p_room_id: saved.id, p_session_id: sessionId });
         if (error || !data || data.length === 0) {
           clearActiveRoom();
           clearRoomKey(saved.id);
           return;
         }
         const r = data[0];
-        // No cached key (older session / cleared storage) -> fall back to a code-only key.
-        keyRef.current = (await loadRoomKey(r.id)) || (await deriveRoomKey(r.code, ''));
+        const cachedKey = await loadRoomKey(r.id);
+        if (r.has_password && !cachedKey) {
+          // Never silently derive the wrong key for a protected room. Ask the member to re-enter its password.
+          setPreview({ info: { has_password: true }, code: r.code, name: getStoredName() });
+          go('/password', { replace: true });
+          return;
+        }
+        keyRef.current = cachedKey || await deriveRoomKey(r.code, '');
         await enterRoom(r);
       } catch (e) {
         clearActiveRoom();
@@ -319,7 +351,7 @@ export function RoomProvider({ children }) {
         setBooting(false);
       }
     })();
-  }, [sessionId, enterRoom]);
+  }, [sessionId, enterRoom, go]);
 
   /* ---------- "session ending soon" warning ---------- */
 
@@ -339,6 +371,7 @@ export function RoomProvider({ children }) {
   /* ---------- actions ---------- */
 
   const createRoom = useCallback(async ({ name, maxMembers, durationMinutes, password }) => {
+    if (!cryptoSupported()) return { ok: false, error: 'CRYPTO_UNAVAILABLE' };
     const { data, error } = await rpc('create_room', {
       p_creator_name: name,
       p_session_id: sessionId,
@@ -354,18 +387,29 @@ export function RoomProvider({ children }) {
   }, [sessionId, rememberName, go]);
 
   const startChatting = useCallback(async () => {
-    if (!pending) return;
+    if (!pending || !cryptoSupported()) return false;
     const { room: r, password } = pending;
-    keyRef.current = await deriveRoomKey(r.code, password);
-    await saveRoomKey(r.id, keyRef.current);
-    setPending(null);
-    await enterRoom(r, { systemNote: `Conversation started. Your code is ${r.code}.`, skipHistory: true });
+    try {
+      const key = await deriveRoomKey(r.code, password);
+      if (!key) return false;
+      keyRef.current = key;
+      await saveRoomKey(r.id, key);
+      setPending(null);
+      await enterRoom(r, { systemNote: `Conversation started. Your code is ${r.code}.`, skipHistory: true });
+      return true;
+    } catch (e) {
+      return false;
+    }
   }, [pending, enterRoom]);
 
   const discardPending = useCallback(async () => {
-    if (pending) await rpc('close_room', { p_room_id: pending.room.id, p_session_id: sessionId });
+    if (pending) {
+      const { error } = await rpc('close_room', { p_room_id: pending.room.id, p_session_id: sessionId });
+      if (error) return false;
+    }
     setPending(null);
     go('/', { replace: true });
+    return true;
   }, [pending, sessionId, go]);
 
   const previewRoom = useCallback(async (code, name) => {
@@ -384,6 +428,7 @@ export function RoomProvider({ children }) {
   const clearPreview = useCallback(() => setPreview(null), []);
 
   const joinRoom = useCallback(async (password) => {
+    if (!cryptoSupported()) return { ok: false, error: 'CRYPTO_UNAVAILABLE' };
     const pv = previewRef.current;
     if (!pv) return { ok: false, error: 'GENERIC' };
     const { data, error } = await rpc('join_room', {
@@ -410,17 +455,27 @@ export function RoomProvider({ children }) {
       return { ok: false, error: 'GENERIC' };
     }
     const joined = data[0];
-    keyRef.current = await deriveRoomKey(joined.code, password || '');
-    await saveRoomKey(joined.id, keyRef.current);
-    setPreview(null);
-    await enterRoom(joined, { systemNote: `You joined the conversation. Share code ${joined.code} to invite someone.` });
-    return { ok: true };
+    try {
+      const key = await deriveRoomKey(joined.code, password || '');
+      if (!key) {
+        await rpc('leave_room', { p_room_id: joined.id, p_session_id: sessionId });
+        return { ok: false, error: 'CRYPTO_UNAVAILABLE' };
+      }
+      keyRef.current = key;
+      await saveRoomKey(joined.id, key);
+      setPreview(null);
+      await enterRoom(joined, { systemNote: `You joined the conversation. Share code ${joined.code} to invite someone.` });
+      return { ok: true };
+    } catch (e) {
+      await rpc('leave_room', { p_room_id: joined.id, p_session_id: sessionId });
+      return { ok: false, error: 'CRYPTO_UNAVAILABLE' };
+    }
   }, [sessionId, go, enterRoom]);
 
   const sendMessage = useCallback(async (text, reply) => {
     const r = roomRef.current;
     const t = text.trim();
-    if (!t || !r) return;
+    if (!t || !r) return false;
     const localKey = 'local-' + (++localCounter.current);
     setMessages((prev) => [...prev, {
       key: localKey,
@@ -432,32 +487,35 @@ export function RoomProvider({ children }) {
       replyToSender: reply ? reply.sender : null,
       replyToContent: reply ? reply.content : null
     }]);
-    const encContent = await encryptText(keyRef.current, t);
-    const encReply = reply ? await encryptText(keyRef.current, reply.content) : null;
-    const { data, error } = await sb.from('messages')
-      .insert({
-        room_id: r.id,
-        session_id: sessionId,
-        sender_name: nameRef.current,
-        content: encContent,
-        reply_to_sender: reply ? reply.sender : null,
-        reply_to_content: encReply
-      })
-      .select()
-      .single();
-    if (error) {
+    let encContent;
+    let encReply;
+    try {
+      encContent = await encryptText(keyRef.current, t);
+      encReply = reply ? await encryptText(keyRef.current, reply.content) : null;
+    } catch (e) {
+      setMessages((prev) => prev.filter((m) => m.key !== localKey));
+      return false;
+    }
+    const { data, error } = await rpc('send_message', {
+      p_room_id: r.id,
+      p_session_id: sessionId,
+      p_content: encContent,
+      p_reply_to_sender: reply ? reply.sender : null,
+      p_reply_to_content: encReply
+    });
+    if (error || !data || !data[0]) {
       setMessages((prev) => prev.map((m) => (m.key === localKey ? { ...m, failed: true } : m)));
-      return;
+      return false;
     }
-    if (data) {
-      if (seenRef.current.has(data.id)) {
-        // the poll already delivered the stored copy — drop the optimistic one
-        setMessages((prev) => prev.filter((m) => m.key !== localKey));
-      } else {
-        seenRef.current.add(data.id);
-        setMessages((prev) => prev.map((m) => (m.key === localKey ? { ...m, id: data.id } : m)));
-      }
+    const saved = data[0];
+    if (seenRef.current.has(saved.id)) {
+      // The poll already delivered the stored copy — drop the optimistic one.
+      setMessages((prev) => prev.filter((m) => m.key !== localKey));
+    } else {
+      seenRef.current.add(saved.id);
+      setMessages((prev) => prev.map((m) => (m.key === localKey ? { ...m, id: saved.id, createdAt: saved.created_at || m.createdAt } : m)));
     }
+    return true;
   }, [sessionId]);
 
   const sendTyping = useCallback(() => {
@@ -472,19 +530,23 @@ export function RoomProvider({ children }) {
   const closeRoom = useCallback(async () => {
     const r = roomRef.current;
     if (!r) return;
-    await rpc('close_room', { p_room_id: r.id, p_session_id: sessionId });
+    const { error } = await rpc('close_room', { p_room_id: r.id, p_session_id: sessionId });
+    if (error) return false;
     handleRoomClosed(true);
+    return true;
   }, [sessionId, handleRoomClosed]);
 
   const leaveRoom = useCallback(async () => {
     const r = roomRef.current;
     if (!r) return;
+    const { error } = await rpc('leave_room', { p_room_id: r.id, p_session_id: sessionId });
+    if (error) return false;
     closedHandled.current = true;
     clearActiveRoom();
     clearRoomKey(r.id);
-    await rpc('leave_room', { p_room_id: r.id, p_session_id: sessionId });
     go('/', { replace: true });
     releaseRoom();
+    return true;
   }, [sessionId, go, releaseRoom]);
 
   const setMemberLimit = useCallback(async (n) => {
@@ -506,6 +568,10 @@ export function RoomProvider({ children }) {
   const setRoomPassword = useCallback(async (newPassword) => {
     const r = roomRef.current;
     if (!r) return { ok: false, message: 'This room no longer exists.' };
+    if (!cryptoSupported()) return { ok: false, message: 'Secure encryption is unavailable on this device.' };
+    let nextKey;
+    try { nextKey = await deriveRoomKey(r.code, newPassword || ''); }
+    catch (e) { return { ok: false, message: 'Could not prepare secure encryption. No changes were made.' }; }
     const { data, error } = await rpc('set_room_password', { p_room_id: r.id, p_session_id: sessionId, p_new_password: newPassword });
     if (error || !data || data.length === 0) {
       const msg = (error && error.message) || '';
@@ -513,25 +579,21 @@ export function RoomProvider({ children }) {
         ok: false,
         message: msg.includes('NOT_CREATOR') ? 'Only the room creator can do this.'
           : msg.includes('ROOM_NOT_FOUND') ? 'This room no longer exists.'
+          : msg.includes('ROOM_HAS_MEMBERS') ? 'Other members must leave before you can change the room password.'
+          : msg.includes('PASSWORD_TOO_SHORT') ? 'Use at least 6 characters for the room password.'
           : 'Something went wrong, try again.'
       };
     }
     patchRoom({ has_password: data[0].has_password, expires_at: data[0].expires_at });
-    keyRef.current = await deriveRoomKey(r.code, newPassword || '');
-    await saveRoomKey(r.id, keyRef.current);
-    // Sync a new/changed password to everyone online so they can keep decrypting without rejoining.
-    if (newPassword && channelsRef.current.room) {
-      try {
-        await channelsRef.current.room.send({ type: 'broadcast', event: 'password_sync', payload: { password: newPassword } });
-      } catch (e) { /* ignore */ }
-    }
+    keyRef.current = nextKey;
+    await saveRoomKey(r.id, nextKey);
     return { ok: true };
   }, [sessionId, patchRoom]);
 
-  const banMember = useCallback(async (targetSessionId) => {
+  const banMember = useCallback(async (targetRef) => {
     const r = roomRef.current;
     if (!r) return false;
-    const { data, error } = await rpc('ban_member', { p_room_id: r.id, p_session_id: sessionId, p_target_session_id: targetSessionId });
+    const { data, error } = await rpc('ban_member', { p_room_id: r.id, p_session_id: sessionId, p_target_ref: targetRef });
     if (error || !data || data.length === 0) return false;
     patchRoom({ member_count: data[0].member_count });
     refreshParticipants();

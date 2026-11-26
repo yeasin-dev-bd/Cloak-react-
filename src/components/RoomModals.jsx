@@ -12,12 +12,18 @@ const IconBubble = ({ children, tone = 'primary' }) => <div className={`modal__i
 /* Creator: close for everyone. Member: just leave. */
 export function CloseLeaveModal({ onClose }) {
   const { room, closeRoom, leaveRoom } = useRoom();
+  const toast = useToast();
   const [busy, setBusy] = useState(false);
   if (!room) return null;
 
   const run = async (fn) => {
     setBusy(true);
-    await fn();
+    const ok = await fn();
+    if (!ok) {
+      setBusy(false);
+      toast('The request failed. Check your connection and try again.', 'error');
+      return;
+    }
     onClose();
   };
 
@@ -52,7 +58,7 @@ export function ConfirmModal({ title, text, confirmLabel, cancelLabel = 'Cancel'
       <p>{text}</p>
       <div className="modal__row">
         <Button variant="ghost" onClick={onClose}>{cancelLabel}</Button>
-        <Button variant={danger ? 'danger' : 'primary'} loading={busy} onClick={async () => { setBusy(true); await onConfirm(); onClose(); }}>{confirmLabel}</Button>
+        <Button variant={danger ? 'danger' : 'primary'} loading={busy} onClick={async () => { setBusy(true); const result = await onConfirm(); if (result === false) { setBusy(false); return; } onClose(); }}>{confirmLabel}</Button>
       </div>
     </Modal>
   );
@@ -149,7 +155,7 @@ export function BanConfirmModal({ member, onClose }) {
       confirmLabel="Remove"
       onClose={onClose}
       onConfirm={async () => {
-        const ok = await banMember(member.session_id);
+        const ok = await banMember(member.member_ref);
         toast(ok ? `${member.display_name} removed` : 'Could not remove that person', ok ? 'success' : 'error');
       }}
     />
@@ -200,7 +206,7 @@ function SessionWarningModal() {
       <p>{isCreator ? 'This room will close in less than a minute. Add more time, or close it now.' : 'This room will close in less than a minute.'}</p>
       {isCreator && <Button onClick={() => setView('extend')}>Increase Session Time</Button>}
       {isCreator
-        ? <Button variant="danger" onClick={async () => { closeModal(); await closeRoom(); }}>Close Room Now</Button>
+        ? <Button variant="danger" onClick={async () => { const ok = await closeRoom(); if (ok) closeModal(); else toast('Could not close the room. Please try again.', 'error'); }}>Close Room Now</Button>
         : <Button onClick={closeModal}>Got It</Button>}
     </Modal>
   );

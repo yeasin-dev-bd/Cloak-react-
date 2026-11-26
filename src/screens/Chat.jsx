@@ -24,6 +24,7 @@ export default function Chat() {
   const listRef = useRef(null);
   const inputRef = useRef(null);
   const menuRef = useRef(null);
+  const sendingRef = useRef(false);
 
   // Keep the newest message in view.
   useEffect(() => {
@@ -51,14 +52,20 @@ export default function Chat() {
     return () => document.removeEventListener('mousedown', onDown);
   }, [menuOpen]);
 
-  const send = () => {
+  const send = async () => {
     const t = text.trim();
-    if (!t) return;
-    sendMessage(t, reply);
-    setText('');
-    setReply(null);
-    setEmojiOpen(false);
-    inputRef.current?.focus();
+    if (!t || sendingRef.current) return;
+    sendingRef.current = true;
+    try {
+      const ok = await sendMessage(t, reply);
+      if (!ok) { toast('Message could not be sent securely. Please try again.', 'error'); return; }
+      setText('');
+      setReply(null);
+      setEmojiOpen(false);
+      inputRef.current?.focus();
+    } finally {
+      sendingRef.current = false;
+    }
   };
 
   const copyCode = () => {

@@ -22,7 +22,7 @@ export default function PasswordVerify() {
     if (!res.ok) {
       setBusy(false);
       if (res.error === 'WRONG_PASSWORD') setError('Wrong password, try again.');
-      else if (res.error === 'GENERIC') setError("Couldn't join the room. Please check your connection and try again.");
+      else if (res.error === 'GENERIC' || res.error === 'CRYPTO_UNAVAILABLE') setError("Couldn't join securely. Please check your connection and device security support, then try again.");
     }
   };
 

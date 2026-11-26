@@ -44,7 +44,7 @@ export default function RoomCreated() {
 
       <div className="stack">
         <Button icon={<Copy size={17} />} onClick={copy}>Copy Code</Button>
-        <Button variant="outline" iconRight={<ArrowRight size={18} />} loading={busy} onClick={async () => { setBusy(true); await startChatting(); }}>Go to Chat</Button>
+        <Button variant="outline" iconRight={<ArrowRight size={18} />} loading={busy} onClick={async () => { setBusy(true); const ok = await startChatting(); if (!ok) { setBusy(false); toast('Could not start secure chat. Please try again.', 'error'); } }}>Go to Chat</Button>
         <button type="button" className="text-danger" onClick={() => setConfirmClose(true)}>Close Room</button>
       </div>
 

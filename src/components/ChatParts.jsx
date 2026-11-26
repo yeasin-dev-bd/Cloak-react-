@@ -88,7 +88,7 @@ export function SessionTimer({ expiresAt }) {
 /* ---------- participants (sidebar on desktop, slide-over on mobile) ---------- */
 
 export function Participants({ open, onClose }) {
-  const { room, participants, sessionId } = useRoom();
+  const { room, participants } = useRoom();
   const toast = useToast();
   const [banTarget, setBanTarget] = useState(null);
 
@@ -110,15 +110,15 @@ export function Participants({ open, onClose }) {
         <ul className="people">
           {participants.length === 0 && <li className="people__empty">No one here yet.</li>}
           {participants.map((m) => (
-            <li key={m.session_id} className="people__row">
+            <li key={m.member_ref} className="people__row">
               <Avatar name={m.display_name} size={34} />
               <div className="people__name">
-                <span>{m.display_name}{m.session_id === sessionId ? ' (You)' : ''}</span>
+                <span>{m.display_name}{m.is_me ? ' (You)' : ''}</span>
                 {m.is_creator && <small>Creator</small>}
               </div>
               {m.is_creator && <span className="crown" title="Creator"><Crown /></span>}
               <span className="online-dot" title="Online" />
-              {room.is_creator && m.session_id !== sessionId && (
+              {room.is_creator && !m.is_me && (
                 <button type="button" className="icon-btn icon-btn--danger" title="Remove" onClick={() => setBanTarget(m)}><Ban size={16} /></button>
               )}
             </li>

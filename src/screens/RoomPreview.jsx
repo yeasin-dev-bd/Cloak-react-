@@ -27,7 +27,7 @@ export default function RoomPreview() {
     const res = await joinRoom('');
     if (!res.ok) {
       setBusy(false);
-      if (res.error === 'GENERIC' || res.error === 'WRONG_PASSWORD') setError("Couldn't join the room. Please check your connection and try again.");
+      if (res.error === 'GENERIC' || res.error === 'WRONG_PASSWORD' || res.error === 'CRYPTO_UNAVAILABLE') setError("Couldn't join the room. Please check your connection and try again.");
     }
   };
 

@@ -1,11 +1,12 @@
 // End-to-end message encryption.
 // The key is derived from the room code + the room's password (if any), fully on-device.
-// Needs the Web Crypto API (HTTPS or localhost). Otherwise everything silently no-ops.
+// Requires the Web Crypto API (HTTPS or localhost). Encryption fails closed if it is unavailable.
 
-export const cryptoSupported = () => !!(window.crypto && window.crypto.subtle);
+export const cryptoSupported = () => typeof window !== 'undefined' && !!(window.crypto && window.crypto.subtle);
 
 export async function deriveRoomKey(code, password) {
-  if (!cryptoSupported() || !code) return null;
+  if (!cryptoSupported()) throw new Error('SECURE_CRYPTO_UNAVAILABLE');
+  if (!code) throw new Error('ROOM_KEY_INPUT_MISSING');
   try {
     const enc = new TextEncoder();
     const material = await crypto.subtle.importKey('raw', enc.encode(code + '|' + (password || '')), 'PBKDF2', false, ['deriveKey']);
@@ -16,11 +17,14 @@ export async function deriveRoomKey(code, password) {
       true,
       ['encrypt', 'decrypt']
     );
-  } catch (e) { return null; }
+  } catch (e) {
+    throw new Error('ROOM_KEY_DERIVATION_FAILED');
+  }
 }
 
 export async function encryptText(key, plaintext) {
-  if (!key || plaintext == null) return plaintext;
+  if (plaintext == null) return plaintext;
+  if (!key || !cryptoSupported()) throw new Error('SECURE_ENCRYPTION_UNAVAILABLE');
   try {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext));
@@ -30,7 +34,9 @@ export async function encryptText(key, plaintext) {
     let bin = '';
     combined.forEach((b) => { bin += String.fromCharCode(b); });
     return 'enc1:' + btoa(bin);
-  } catch (e) { return plaintext; }
+  } catch (e) {
+    throw new Error('MESSAGE_ENCRYPTION_FAILED');
+  }
 }
 
 export async function decryptText(key, payload) {
