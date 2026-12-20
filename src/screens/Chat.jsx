@@ -157,6 +157,9 @@ export default function Chat() {
             ref={inputRef}
             className="composer__input"
             placeholder="Type a message..."
+            autoComplete="off"
+            autoCorrect="on"
+            enterKeyHint="send"
             maxLength={1000}
             value={text}
             onChange={(e) => { setText(e.target.value); sendTyping(); }}

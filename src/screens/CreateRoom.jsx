@@ -60,7 +60,7 @@ export default function CreateRoom() {
 
       <form className="form" onSubmit={submit} noValidate>
         <TextField id="cr-name" label="Display Name" icon={<User size={17} />} placeholder="Enter your name" maxLength={24}
-                   value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
+                   value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
 
         <SelectField id="cr-limit" label="Member Limit" icon={<Users size={17} />} value={limit} onChange={(e) => setLimit(e.target.value)}
                      options={MEMBER_LIMITS.map((n) => ({ value: String(n), label: `Up to ${n} members` }))} />
@@ -85,7 +85,7 @@ export default function CreateRoom() {
 
         {pwOn && (
           <PasswordField id="cr-pw" icon={<Lock size={17} />} placeholder="Enter password" maxLength={64}
-                         value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" />
+                         value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="off" />
         )}
 
         {error && <ErrorText>{error}</ErrorText>}

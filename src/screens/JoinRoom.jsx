@@ -39,7 +39,7 @@ export default function JoinRoom() {
         <CodeInput value={code} onChange={setCode} autoFocus={!initialCode} />
 
         <TextField id="jr-name" label="Your Name" icon={<User size={17} />} placeholder="Enter your name" maxLength={24}
-                   value={name} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
+                   value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
 
         {error && <ErrorText>{error}</ErrorText>}
 

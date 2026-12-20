@@ -34,7 +34,7 @@ export default function PasswordVerify() {
 
       <form className="form" onSubmit={submit} noValidate>
         <PasswordField id="pv-pw" placeholder="Enter password" maxLength={64} autoFocus value={pw}
-                       error={!!error} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" />
+                       error={!!error} onChange={(e) => setPw(e.target.value)} autoComplete="off" />
         {error && <ErrorText>{error}</ErrorText>}
         <Button type="submit" loading={busy} iconRight={<ArrowRight size={18} />}>Continue</Button>
       </form>

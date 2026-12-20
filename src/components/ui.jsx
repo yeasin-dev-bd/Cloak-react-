@@ -65,7 +65,7 @@ export function TextField({ label, icon, right, error, id, className = '', ...in
       {label && <label className="field__label" htmlFor={id}>{label}</label>}
       <div className={`field__control ${error ? 'is-error' : ''}`}>
         {icon && <span className="field__icon">{icon}</span>}
-        <input id={id} className="field__input" {...input} />
+        <input id={id} className="field__input" autoComplete="off" {...input} />
         {right}
       </div>
     </div>
