@@ -7,13 +7,14 @@ import { CloseLeaveModal, MemberLimitModal, RoomPasswordModal } from '../compone
 import { MessageBubble, Participants, SessionTimer } from '../components/ChatParts';
 import { Copy, Dots, Gear, Leave, Lock, Send, ShieldFilled, Smile, Trash, Users, X } from '../components/Icons';
 import { Logo } from '../components/ui';
+import GroupCall from '../components/GroupCall';
 
 const EMOJIS = ['😀', '😂', '😊', '😍', '😎', '🤔', '😢', '😡', '👍', '👎', '🙏', '👏', '🔥', '🎉', '❤️', '💯', '👀', '🤝', '😴', '🤯', '🥳', '😅', '🙌', '✨'];
 
 export default function Chat() {
   const navigate = useNavigate();
   const toast = useToast();
-  const { room, messages, typingName, sendMessage, sendTyping } = useRoom();
+  const { room, messages, typingName, sendMessage, sendTyping, keyStatus, sessionId, displayName } = useRoom();
 
   const [text, setText] = useState('');
   const [reply, setReply] = useState(null);
@@ -93,6 +94,7 @@ export default function Chat() {
               <Users size={15} /> {room.member_count}
             </button>
             <SessionTimer expiresAt={room.expires_at} />
+            <GroupCall room={room} sessionId={sessionId} displayName={displayName} />
 
             <div className="menu-wrap" ref={menuRef}>
               <button type="button" className="icon-btn" aria-label="Menu" onClick={() => setMenuOpen((v) => !v)}><Dots size={18} /></button>
@@ -110,6 +112,14 @@ export default function Chat() {
             </div>
           </div>
         </header>
+
+        {keyStatus !== 'ready' && (
+          <div role="status" style={{ padding: '8px 14px', fontSize: 13, textAlign: 'center', color: 'var(--muted, #9aa)', borderBottom: '1px solid var(--border, rgba(127,127,127,.25))' }}>
+            {keyStatus === 'pending'
+              ? 'Waiting for a member to share the room key… You can read and send once it arrives.'
+              : 'Secure encryption is unavailable right now. Messages cannot be sent.'}
+          </div>
+        )}
 
         <div className="chat__messages" ref={listRef}>
           {messages.map((m) =>

@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase as sb } from '../lib/supabase';
-import { clearRoomKey, cryptoSupported, decryptText, deriveRoomKey, encryptText, loadRoomKey, saveRoomKey } from '../lib/crypto';
+import {
+  clearRoomKey, cryptoSupported, decryptText, deriveLegacyRoomKey, encryptText,
+  generateRoomKey, getOrCreateIdentity, loadRoomKey, unwrapRoomKey, wrapRoomKeyFor
+} from '../lib/crypto';
 import { clearActiveRoom, getActiveRoom, getSessionId, getStoredName, saveActiveRoom, setStoredName } from '../lib/session';
 import { notifyHidden, playPop, vibrate } from '../lib/notify';
 import { EXPIRY_WARNING_MS } from '../config';
@@ -35,7 +38,16 @@ export function RoomProvider({ children }) {
 
   const [room, setRoom] = useState(null);
   const roomRef = useRef(null);
-  const keyRef = useRef(null);
+  const identityRef = useRef(null);
+  const epochKeysRef = useRef(new Map());
+  const currentEpochRef = useRef(0);
+  const legacyKeyRef = useRef(null);
+  const knownMemberRefsRef = useRef(null);
+  const wrappedForRef = useRef(new Set());
+  const keyRegisteredForRef = useRef(null);
+  const keySyncInFlightRef = useRef(false);
+  const forceRotateRef = useRef(false);
+  const messagesRef = useRef([]);
   const seenRef = useRef(new Set());
   const lastMessageAtRef = useRef(null);
   const syncInFlightRef = useRef(false);
@@ -51,6 +63,7 @@ export function RoomProvider({ children }) {
   const previewRef = useRef(null);
   previewRef.current = preview;
   const [modal, setModal] = useState(null); // 'banned' | 'warning' | null
+  const [keyStatus, setKeyStatus] = useState('pending'); // pending | ready | unavailable
 
   const channelsRef = useRef({});
   const pollRef = useRef(null);
@@ -74,6 +87,8 @@ export function RoomProvider({ children }) {
     setRoom(roomRef.current);
   }, []);
 
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
+
   const pushMessage = useCallback((msg) => {
     if (msg.id) {
       if (seenRef.current.has(msg.id)) return false;
@@ -91,20 +106,41 @@ export function RoomProvider({ children }) {
   }, []);
 
   const hydrate = useCallback(async (m) => {
-    const key = keyRef.current;
-    const content = await decryptText(key, m.content);
-    const replyContent = m.reply_to_content != null ? await decryptText(key, m.reply_to_content) : null;
+    const content = await decryptText(epochKeysRef.current, m.content, legacyKeyRef.current);
+    const replyContent = m.reply_to_content != null
+      ? await decryptText(epochKeysRef.current, m.reply_to_content, legacyKeyRef.current) : null;
     return {
       key: m.id,
       id: m.id,
       sender: m.sender_name,
       content,
+      encContent: m.content,
+      encReplyContent: m.reply_to_content,
       mine: typeof m.mine === 'boolean' ? m.mine : m.session_id === sessionId,
       createdAt: m.created_at,
       replyToSender: m.reply_to_sender,
       replyToContent: replyContent
     };
   }, [sessionId]);
+
+  // When a new epoch key arrives, re-decrypt anything that was waiting on it.
+  const rehydrateMessages = useCallback(async () => {
+    const current = messagesRef.current;
+    if (!current.some((m) => m.encContent)) return;
+    const next = [];
+    for (const m of current) {
+      if (!m.encContent) { next.push(m); continue; }
+      next.push({
+        ...m,
+        content: await decryptText(epochKeysRef.current, m.encContent, legacyKeyRef.current),
+        replyToContent: m.encReplyContent != null
+          ? await decryptText(epochKeysRef.current, m.encReplyContent, legacyKeyRef.current)
+          : m.replyToContent
+      });
+    }
+    messagesRef.current = next;
+    setMessages(next);
+  }, []);
 
   const syncMessages = useCallback(async () => {
     const r = roomRef.current;
@@ -142,6 +178,151 @@ export function RoomProvider({ children }) {
     if (!error && data && roomRef.current?.id === r.id) setParticipants(data);
   }, [sessionId]);
 
+
+  /* ---------- E2EE key sync ----------
+     Identity keypair lives on this device. The random room key for each
+     epoch is wrapped per member; the server stores only public keys and
+     wrapped keys. A joiner waits until an online member wraps the current
+     epoch key for them. When a member leaves or is banned, a remaining
+     member claims and publishes a fresh epoch so the departed member cannot
+     read new messages. */
+
+  const ensureIdentity = useCallback(async () => {
+    if (!identityRef.current) identityRef.current = await getOrCreateIdentity();
+    return identityRef.current;
+  }, []);
+
+  const fetchMyKeys = useCallback(async (r) => {
+    const identity = await ensureIdentity();
+    const { data, error } = await rpc('get_my_wrapped_keys', { p_room_id: r.id, p_session_id: sessionId });
+    if (error || !data) return false;
+    let gained = false;
+    for (const row of data) {
+      if (!row.ready || epochKeysRef.current.has(row.epoch)) continue;
+      try {
+        const entry = await unwrapRoomKey(identity.privateKey, row.wrapped_key);
+        epochKeysRef.current.set(row.epoch, entry);
+        gained = true;
+      } catch (e) { /* invalid wrap: ignore, a member can re-wrap */ }
+    }
+    const epochs = [...epochKeysRef.current.keys()];
+    if (epochs.length) currentEpochRef.current = Math.max(...epochs);
+    if (gained) await rehydrateMessages();
+    return gained;
+  }, [sessionId, ensureIdentity, rehydrateMessages]);
+
+  const wrapForMembers = useCallback(async (r, epoch, entry, directory) => {
+    const wraps = [];
+    for (const m of directory) {
+      if (!m.public_key) continue;
+      const marker = `${epoch}:${m.member_ref}:${m.public_key}`;
+      if (wrappedForRef.current.has(marker)) continue;
+      try {
+        wraps.push({ member_ref: m.member_ref, wrapped_key: await wrapRoomKeyFor(m.public_key, entry.raw), marker });
+      } catch (e) { /* skip a malformed public key */ }
+    }
+    if (!wraps.length) return true;
+    const { error } = await rpc('submit_wrapped_keys', {
+      p_room_id: r.id, p_session_id: sessionId, p_epoch: epoch,
+      p_wraps: wraps.map(({ member_ref, wrapped_key }) => ({ member_ref, wrapped_key }))
+    });
+    if (error) return false;
+    wraps.forEach((w) => wrappedForRef.current.add(w.marker));
+    return true;
+  }, [sessionId]);
+
+  const claimAndPublishEpoch = useCallback(async (r, expectedEpoch, directory) => {
+    const { data, error } = await rpc('claim_key_epoch', {
+      p_room_id: r.id, p_session_id: sessionId, p_expected_epoch: expectedEpoch
+    });
+    if (error || !data || !data[0]) return false;
+    const claim = data[0];
+    if (!claim.claimed) return false;
+    const entry = await generateRoomKey();
+    const wraps = [];
+    for (const m of directory) {
+      if (!m.public_key) continue;
+      try {
+        wraps.push({ member_ref: m.member_ref, wrapped_key: await wrapRoomKeyFor(m.public_key, entry.raw) });
+      } catch (e) { /* skip a malformed public key */ }
+    }
+    if (!wraps.length) return false;
+    const published = await rpc('publish_key_epoch', {
+      p_room_id: r.id, p_session_id: sessionId, p_epoch: claim.epoch, p_wraps: wraps
+    });
+    if (published.error) return false;
+    epochKeysRef.current.set(claim.epoch, entry);
+    currentEpochRef.current = claim.epoch;
+    directory.forEach((m) => {
+      if (m.public_key) wrappedForRef.current.add(`${claim.epoch}:${m.member_ref}:${m.public_key}`);
+    });
+    await rehydrateMessages();
+    return true;
+  }, [sessionId, rehydrateMessages]);
+
+  const syncKeys = useCallback(async () => {
+    const r = roomRef.current;
+    if (!r || keySyncInFlightRef.current || !cryptoSupported()) return;
+    keySyncInFlightRef.current = true;
+    try {
+      const identity = await ensureIdentity();
+      if (keyRegisteredForRef.current !== r.id) {
+        const reg = await rpc('register_member_key', {
+          p_room_id: r.id, p_session_id: sessionId, p_public_key: identity.publicKeyB64
+        });
+        if (reg.error) { setKeyStatus('unavailable'); return; }
+        keyRegisteredForRef.current = r.id;
+      }
+      const state = await rpc('get_key_epoch_state', { p_room_id: r.id, p_session_id: sessionId });
+      if (state.error || !state.data || !state.data[0]) { setKeyStatus('unavailable'); return; }
+      const serverEpoch = state.data[0].current_epoch || 0;
+      const serverReady = !!state.data[0].ready;
+
+      const dir = await rpc('get_room_key_directory', { p_room_id: r.id, p_session_id: sessionId });
+      if (dir.error || !dir.data) { setKeyStatus('unavailable'); return; }
+      const directory = dir.data;
+      const refsNow = new Set(directory.map((m) => m.member_ref));
+      const knownBefore = knownMemberRefsRef.current;
+      const someoneLeft = knownBefore && [...knownBefore].some((ref) => !refsNow.has(ref));
+      knownMemberRefsRef.current = refsNow;
+
+      await fetchMyKeys(r);
+      if (roomRef.current?.id !== r.id) return;
+
+      const myEpoch = currentEpochRef.current;
+      const haveCurrent = myEpoch > 0 && epochKeysRef.current.has(myEpoch);
+
+      if (serverEpoch === 0) {
+        // First upgraded member in the room creates epoch 1.
+        await claimAndPublishEpoch(r, 0, directory);
+      } else if (serverReady && serverEpoch > myEpoch) {
+        await fetchMyKeys(r);
+      } else if (!serverReady && serverEpoch > myEpoch && haveCurrent) {
+        // A rotation claim is pending; if it goes stale the server lets us
+        // take it over through the same claim call.
+        await claimAndPublishEpoch(r, serverEpoch - 1, directory);
+      }
+
+      const epochNow = currentEpochRef.current;
+      const entryNow = epochKeysRef.current.get(epochNow);
+      if (entryNow && epochNow === serverEpoch || entryNow && serverEpoch === 0) {
+        await wrapForMembers(r, epochNow, entryNow, directory);
+      }
+
+      if ((someoneLeft || forceRotateRef.current) && entryNow && directory.length > 0) {
+        forceRotateRef.current = false;
+        await claimAndPublishEpoch(r, epochNow, directory);
+      }
+
+      setKeyStatus(epochKeysRef.current.has(currentEpochRef.current) && currentEpochRef.current > 0
+        ? 'ready' : 'pending');
+    } catch (e) {
+      setKeyStatus('unavailable');
+    } finally {
+      keySyncInFlightRef.current = false;
+    }
+  }, [sessionId, ensureIdentity, fetchMyKeys, wrapForMembers, claimAndPublishEpoch]);
+
   /* ---------- lifecycle ---------- */
 
   const stopLive = useCallback(() => {
@@ -157,7 +338,14 @@ export function RoomProvider({ children }) {
   const releaseRoom = useCallback(() => {
     stopLive();
     roomRef.current = null;
-    keyRef.current = null;
+    epochKeysRef.current = new Map();
+    currentEpochRef.current = 0;
+    legacyKeyRef.current = null;
+    knownMemberRefsRef.current = null;
+    wrappedForRef.current = new Set();
+    keyRegisteredForRef.current = null;
+    forceRotateRef.current = false;
+    setKeyStatus('pending');
     seenRef.current.clear();
     setTypingName('');
     setConnection('ok');
@@ -253,13 +441,9 @@ export function RoomProvider({ children }) {
         if (n.expires_at !== cur.expires_at) patch.expires_at = n.expires_at;
         const nowHasPassword = !!n.password_hash;
         if (nowHasPassword !== cur.has_password) {
+          // The password is access control only; the E2EE room key is random
+          // and wrapped per member, so it does not change with the password.
           patch.has_password = nowHasPassword;
-          if (!nowHasPassword) {
-            // Password removed: the code alone is known to every member, so rebuild the key locally.
-            keyRef.current = await deriveRoomKey(cur.code, '');
-            await saveRoomKey(cur.id, keyRef.current);
-          }
-          // Password rotation is restricted server-side to rooms with only the creator present.
         }
         patchRoom(patch);
       })
@@ -275,6 +459,7 @@ export function RoomProvider({ children }) {
     pollRef.current = setInterval(async () => {
       const cur = roomRef.current;
       if (!cur || closedHandled.current) return;
+      await syncKeys();
       await syncMessages();
       refreshParticipants();
       const { data, error } = await rpc('poll_room', { p_room_id: cur.id, p_session_id: sessionId });
@@ -297,7 +482,7 @@ export function RoomProvider({ children }) {
         expires_at: row.expires_at
       });
     }, 3000);
-  }, [sessionId, hydrate, pushMessage, pushSystem, handleRoomClosed, handleBanned, patchRoom, refreshParticipants, syncMessages]);
+  }, [sessionId, hydrate, pushMessage, pushSystem, handleRoomClosed, handleBanned, patchRoom, refreshParticipants, syncMessages, syncKeys]);
 
   const enterRoom = useCallback(async (r, opts = {}) => {
     stopLive();
@@ -313,12 +498,22 @@ export function RoomProvider({ children }) {
     setTypingName('');
     setConnection('ok');
     setModal(null);
+    epochKeysRef.current = new Map();
+    currentEpochRef.current = 0;
+    knownMemberRefsRef.current = null;
+    wrappedForRef.current = new Set();
+    keyRegisteredForRef.current = null;
+    forceRotateRef.current = false;
+    setKeyStatus('pending');
+    const cachedLegacy = await loadRoomKey(r.id);
+    if (cachedLegacy) legacyKeyRef.current = cachedLegacy;
     setMessages(opts.systemNote ? [{ key: 'sys-' + (++localCounter.current), system: true, content: opts.systemNote }] : []);
     go('/chat', { replace: true });
     subscribe(r);
     refreshParticipants();
+    await syncKeys();
     if (!opts.skipHistory) await syncMessages();
-  }, [go, stopLive, subscribe, refreshParticipants, syncMessages]);
+  }, [go, stopLive, subscribe, refreshParticipants, syncMessages, syncKeys]);
 
   /* ---------- resume an active room on first load ---------- */
 
@@ -336,14 +531,8 @@ export function RoomProvider({ children }) {
           return;
         }
         const r = data[0];
-        const cachedKey = await loadRoomKey(r.id);
-        if (r.has_password && !cachedKey) {
-          // Never silently derive the wrong key for a protected room. Ask the member to re-enter its password.
-          setPreview({ info: { has_password: true }, code: r.code, name: getStoredName() });
-          go('/password', { replace: true });
-          return;
-        }
-        keyRef.current = cachedKey || await deriveRoomKey(r.code, '');
+        // E2EE keys are fetched as wraps for this device identity in
+        // enterRoom/syncKeys; the password no longer derives any key.
         await enterRoom(r);
       } catch (e) {
         clearActiveRoom();
@@ -388,19 +577,16 @@ export function RoomProvider({ children }) {
 
   const startChatting = useCallback(async () => {
     if (!pending || !cryptoSupported()) return false;
-    const { room: r, password } = pending;
+    const { room: r } = pending;
     try {
-      const key = await deriveRoomKey(r.code, password);
-      if (!key) return false;
-      keyRef.current = key;
-      await saveRoomKey(r.id, key);
+      await ensureIdentity();
       setPending(null);
       await enterRoom(r, { systemNote: `Conversation started. Your code is ${r.code}.`, skipHistory: true });
       return true;
     } catch (e) {
       return false;
     }
-  }, [pending, enterRoom]);
+  }, [pending, enterRoom, ensureIdentity]);
 
   const discardPending = useCallback(async () => {
     if (pending) {
@@ -456,13 +642,10 @@ export function RoomProvider({ children }) {
     }
     const joined = data[0];
     try {
-      const key = await deriveRoomKey(joined.code, password || '');
-      if (!key) {
-        await rpc('leave_room', { p_room_id: joined.id, p_session_id: sessionId });
-        return { ok: false, error: 'CRYPTO_UNAVAILABLE' };
-      }
-      keyRef.current = key;
-      await saveRoomKey(joined.id, key);
+      await ensureIdentity();
+      // Legacy enc1 history in a pre-upgrade room needs the old derived key;
+      // keep it read-only. New messages always use the wrapped epoch key.
+      legacyKeyRef.current = await deriveLegacyRoomKey(joined.code, password || '').catch(() => null);
       setPreview(null);
       await enterRoom(joined, { systemNote: `You joined the conversation. Share code ${joined.code} to invite someone.` });
       return { ok: true };
@@ -470,7 +653,7 @@ export function RoomProvider({ children }) {
       await rpc('leave_room', { p_room_id: joined.id, p_session_id: sessionId });
       return { ok: false, error: 'CRYPTO_UNAVAILABLE' };
     }
-  }, [sessionId, go, enterRoom]);
+  }, [sessionId, go, enterRoom, ensureIdentity]);
 
   const sendMessage = useCallback(async (text, reply) => {
     const r = roomRef.current;
@@ -490,8 +673,11 @@ export function RoomProvider({ children }) {
     let encContent;
     let encReply;
     try {
-      encContent = await encryptText(keyRef.current, t);
-      encReply = reply ? await encryptText(keyRef.current, reply.content) : null;
+      const epoch = currentEpochRef.current;
+      const entry = epochKeysRef.current.get(epoch);
+      if (!entry) throw new Error('ROOM_KEY_PENDING');
+      encContent = await encryptText(entry, epoch, t);
+      encReply = reply ? await encryptText(entry, epoch, reply.content) : null;
     } catch (e) {
       setMessages((prev) => prev.filter((m) => m.key !== localKey));
       return false;
@@ -568,10 +754,6 @@ export function RoomProvider({ children }) {
   const setRoomPassword = useCallback(async (newPassword) => {
     const r = roomRef.current;
     if (!r) return { ok: false, message: 'This room no longer exists.' };
-    if (!cryptoSupported()) return { ok: false, message: 'Secure encryption is unavailable on this device.' };
-    let nextKey;
-    try { nextKey = await deriveRoomKey(r.code, newPassword || ''); }
-    catch (e) { return { ok: false, message: 'Could not prepare secure encryption. No changes were made.' }; }
     const { data, error } = await rpc('set_room_password', { p_room_id: r.id, p_session_id: sessionId, p_new_password: newPassword });
     if (error || !data || data.length === 0) {
       const msg = (error && error.message) || '';
@@ -585,8 +767,6 @@ export function RoomProvider({ children }) {
       };
     }
     patchRoom({ has_password: data[0].has_password, expires_at: data[0].expires_at });
-    keyRef.current = nextKey;
-    await saveRoomKey(r.id, nextKey);
     return { ok: true };
   }, [sessionId, patchRoom]);
 
@@ -597,8 +777,12 @@ export function RoomProvider({ children }) {
     if (error || !data || data.length === 0) return false;
     patchRoom({ member_count: data[0].member_count });
     refreshParticipants();
+    // Rotate the room key so the removed member cannot read new messages.
+    forceRotateRef.current = true;
+    knownMemberRefsRef.current = null;
+    syncKeys();
     return true;
-  }, [sessionId, patchRoom, refreshParticipants]);
+  }, [sessionId, patchRoom, refreshParticipants, syncKeys]);
 
   const extendSession = useCallback(async (minutes) => {
     const r = roomRef.current;
@@ -615,7 +799,7 @@ export function RoomProvider({ children }) {
 
   const value = {
     sessionId, displayName, rememberName,
-    booting, room, messages, participants, typingName, connection,
+    booting, room, messages, participants, typingName, connection, keyStatus,
     pending, preview, modal,
     createRoom, startChatting, discardPending,
     previewRoom, clearPreview, joinRoom,
