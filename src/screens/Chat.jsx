@@ -27,13 +27,12 @@ export default function Chat() {
   const menuRef = useRef(null);
   const sendingRef = useRef(false);
 
-  // Grow the composer with the text, up to a cap (textarea also avoids the
-  // Android autofill toolbar that plain inputs trigger above the keyboard).
+  // The composer is a contenteditable div: Android's autofill toolbar
+  // (key/card/location row above the keyboard) targets input/textarea
+  // fields and ignores autocomplete="off" in some browsers.
   useEffect(() => {
     const el = inputRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    if (el && text === '' && el.innerText !== '') el.innerText = '';
   }, [text]);
 
   // Keep the newest message in view.
@@ -155,25 +154,29 @@ export default function Chat() {
         {emojiOpen && (
           <div className="emoji-pop">
             {EMOJIS.map((e) => (
-              <button key={e} type="button" onClick={() => { setText((t) => t + e); inputRef.current?.focus(); }}>{e}</button>
+              <button key={e} type="button" onClick={() => { inputRef.current?.focus(); document.execCommand('insertText', false, e); }}>{e}</button>
             ))}
           </div>
         )}
 
         <div className="composer">
           <button type="button" className="icon-btn" aria-label="Emoji" onClick={() => setEmojiOpen((v) => !v)}><Smile size={22} /></button>
-          <textarea
+          <div
             ref={inputRef}
             className="composer__input"
-            placeholder="Type a message..."
-            autoComplete="off"
-            autoCorrect="on"
+            contentEditable
+            suppressContentEditableWarning
+            role="textbox"
+            aria-label="Type a message"
+            data-placeholder="Type a message..."
             enterKeyHint="send"
-            rows={1}
-            maxLength={1000}
-            value={text}
-            onChange={(e) => { setText(e.target.value); sendTyping(); }}
+            onInput={(e) => { setText(e.currentTarget.innerText.slice(0, 1000)); sendTyping(); }}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+            onPaste={(e) => {
+              e.preventDefault();
+              const t = (e.clipboardData.getData('text/plain') || '').slice(0, 1000);
+              document.execCommand('insertText', false, t);
+            }}
             onFocus={() => setEmojiOpen(false)}
           />
           <button type="button" className="send-btn" aria-label="Send" onMouseDown={(e) => e.preventDefault()} onClick={send}><Send size={19} /></button>

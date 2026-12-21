@@ -1364,8 +1364,14 @@ select:focus-visible {
   font: inherit;
   font-size: 1rem;
   line-height: 1.35;
-  resize: none;
   overflow-y: auto;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+.composer__input:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ink-faint);
+  pointer-events: none;
 }
 .composer__input:focus {
   border-color: var(--primary);
