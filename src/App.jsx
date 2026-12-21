@@ -24,8 +24,12 @@ export default function App() {
   // Track the visible viewport so the chat composer stays above the mobile keyboard.
   useEffect(() => {
     const set = () => {
-      const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+      const vv = window.visualViewport;
+      const h = vv ? vv.height : window.innerHeight;
       document.documentElement.style.setProperty('--app-height', `${h}px`);
+      // When the keyboard opens the visual viewport shifts down by offsetTop;
+      // without this the chat sits too high and a blank strip shows below it.
+      document.documentElement.style.setProperty('--app-offset', `${vv ? vv.offsetTop : 0}px`);
     };
     set();
     window.addEventListener('resize', set);

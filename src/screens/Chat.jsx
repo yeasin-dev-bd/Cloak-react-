@@ -160,7 +160,8 @@ export default function Chat() {
         )}
 
         <div className="composer">
-          <button type="button" className="icon-btn" aria-label="Emoji" onClick={() => setEmojiOpen((v) => !v)}><Smile size={22} /></button>
+          <div className="composer__bar">
+          <button type="button" className="composer__emoji" aria-label="Emoji" onClick={() => setEmojiOpen((v) => !v)}><Smile size={22} /></button>
           <div
             ref={inputRef}
             className="composer__input"
@@ -180,6 +181,7 @@ export default function Chat() {
             onFocus={() => setEmojiOpen(false)}
           />
           <button type="button" className="send-btn" aria-label="Send" onMouseDown={(e) => e.preventDefault()} onClick={send}><Send size={19} /></button>
+          </div>
         </div>
       </section>
 
