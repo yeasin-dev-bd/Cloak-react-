@@ -27,6 +27,15 @@ export default function Chat() {
   const menuRef = useRef(null);
   const sendingRef = useRef(false);
 
+  // Grow the composer with the text, up to a cap (textarea also avoids the
+  // Android autofill toolbar that plain inputs trigger above the keyboard).
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [text]);
+
   // Keep the newest message in view.
   useEffect(() => {
     const el = listRef.current;
@@ -153,17 +162,18 @@ export default function Chat() {
 
         <div className="composer">
           <button type="button" className="icon-btn" aria-label="Emoji" onClick={() => setEmojiOpen((v) => !v)}><Smile size={22} /></button>
-          <input
+          <textarea
             ref={inputRef}
             className="composer__input"
             placeholder="Type a message..."
             autoComplete="off"
             autoCorrect="on"
             enterKeyHint="send"
+            rows={1}
             maxLength={1000}
             value={text}
             onChange={(e) => { setText(e.target.value); sendTyping(); }}
-            onKeyDown={(e) => { if (e.key === 'Enter') send(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
             onFocus={() => setEmojiOpen(false)}
           />
           <button type="button" className="send-btn" aria-label="Send" onMouseDown={(e) => e.preventDefault()} onClick={send}><Send size={19} /></button>
